@@ -1,0 +1,372 @@
+# justfile.dev — local development
+# Usage: just -f justfile.dev start | watch | test | stop
+
+set dotenv-load := false
+
+session := "btc-dev"
+compose := "docker compose -f deploy/docker-compose.yml"
+api     := "http://localhost:3030"
+
+# ---------------------------------------------------------------------------
+# Dev workflow
+# ---------------------------------------------------------------------------
+
+# Start local dev: dockerized bitcoind + cargo run in tmux
+start: _ensure-deps
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    if tmux has-session -t {{session}} 2>/dev/null; then
+        echo "Session '{{session}}' already running. Attaching..."
+        tmux attach -t {{session}}
+        exit 0
+    fi
+
+    echo "🛠  Starting local dev environment..."
+
+    # Start only bitcoind
+    {{compose}} up bitcoind --build -d
+
+    just _wait-for-bitcoind
+
+    # Create tmux session
+    tmux new-session -d -s {{session}} -n main
+
+    # Pane 0: cargo run (rebuilds on start)
+    tmux send-keys -t {{session}}:main.0 \
+        'BITCOIN_RPC_HOST=localhost BITCOIN_RPC_PORT=18443 BITCOIN_RPC_USER=regtest BITCOIN_RPC_PASS=regtest RUST_LOG=info cargo run' Enter
+
+    # Pane 1: bitcoind logs
+    tmux split-window -t {{session}}:main -h
+    tmux send-keys -t {{session}}:main.1 '{{compose}} logs -f bitcoind' Enter
+
+    # Pane 2: dev shell
+    tmux split-window -t {{session}}:main.1 -v
+    tmux send-keys -t {{session}}:main.2 'echo "🔧 dev shell — just info | just test | just watch"' Enter
+
+    tmux select-layout -t {{session}}:main main-vertical
+    tmux select-pane -t {{session}}:main.2
+
+    tmux attach -t {{session}}
+
+# Start with cargo-watch for auto-reload (requires: cargo install cargo-watch)
+watch: _ensure-deps
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    if ! command -v cargo-watch &>/dev/null; then
+        echo "Installing cargo-watch..."
+        cargo install cargo-watch
+    fi
+
+    if tmux has-session -t {{session}} 2>/dev/null; then
+        echo "Session '{{session}}' already running. Attaching..."
+        tmux attach -t {{session}}
+        exit 0
+    fi
+
+    echo "🛠  Starting dev environment with auto-reload..."
+
+    {{compose}} up bitcoind --build -d
+
+    just _wait-for-bitcoind
+
+    tmux new-session -d -s {{session}} -n main
+
+    # Pane 0: cargo watch — auto-rebuilds on file change
+    tmux send-keys -t {{session}}:main.0 \
+        'BITCOIN_RPC_HOST=localhost BITCOIN_RPC_PORT=18443 BITCOIN_RPC_USER=regtest BITCOIN_RPC_PASS=regtest RUST_LOG=info cargo watch -x run' Enter
+
+    # Pane 1: bitcoind logs
+    tmux split-window -t {{session}}:main -h
+    tmux send-keys -t {{session}}:main.1 '{{compose}} logs -f bitcoind' Enter
+
+    # Pane 2: dev shell
+    tmux split-window -t {{session}}:main.1 -v
+    tmux send-keys -t {{session}}:main.2 'echo "🔧 auto-reload active — edit src/ and it rebuilds"' Enter
+
+    tmux select-layout -t {{session}}:main main-vertical
+    tmux select-pane -t {{session}}:main.2
+
+    tmux attach -t {{session}}
+
+# Stop dev environment
+stop:
+    #!/usr/bin/env bash
+    echo "🛑 Stopping dev environment..."
+    {{compose}} down
+    tmux kill-session -t {{session}} 2>/dev/null || true
+    echo "✅ Stopped"
+
+# Stop and wipe chain data
+nuke:
+    #!/usr/bin/env bash
+    echo "💣 Nuking dev environment..."
+    {{compose}} down -v
+    tmux kill-session -t {{session}} 2>/dev/null || true
+    echo "✅ Nuked"
+
+# Restart just the API (kill cargo, re-run)
+restart-api:
+    #!/usr/bin/env bash
+    if tmux has-session -t {{session}} 2>/dev/null; then
+        tmux send-keys -t {{session}}:main.0 C-c
+        sleep 1
+        tmux send-keys -t {{session}}:main.0 \
+            'BITCOIN_RPC_HOST=localhost BITCOIN_RPC_PORT=18443 BITCOIN_RPC_USER=regtest BITCOIN_RPC_PASS=regtest RUST_LOG=info cargo run' Enter
+        echo "✅ API restarting"
+    else
+        echo "❌ No dev session running. Run: just start"
+    fi
+
+# ---------------------------------------------------------------------------
+# Build & check
+# ---------------------------------------------------------------------------
+
+# Compile check (fast)
+check:
+    cargo check
+
+# Full build
+build:
+    cargo build
+
+# Release build
+build-release:
+    cargo build --release
+
+# Run clippy lints
+lint:
+    cargo clippy -- -D warnings
+
+# Format code
+fmt:
+    cargo fmt
+
+# Format check (CI-friendly)
+fmt-check:
+    cargo fmt -- --check
+
+# ---------------------------------------------------------------------------
+# Test
+# ---------------------------------------------------------------------------
+
+# Run a full smoke test against the running API
+test: _ensure-api
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    PASS=0
+    FAIL=0
+
+    assert() {
+        local name="$1" cmd="$2" expected="$3"
+        result=$(eval "$cmd" 2>/dev/null) || true
+        if echo "$result" | grep -q "$expected"; then
+            echo -e "  ✅ $name"
+            ((PASS++))
+        else
+            echo -e "  ❌ $name"
+            echo "     expected: $expected"
+            echo "     got:      $result"
+            ((FAIL++))
+        fi
+    }
+
+    echo ""
+    echo "🧪 Running smoke tests against {{api}}"
+    echo ""
+
+    # Health
+    assert "GET /health" \
+        "curl -sf {{api}}/health" \
+        '"status":"ok"'
+
+    # Chain info
+    assert "GET /chain-info returns regtest" \
+        "curl -sf {{api}}/chain-info" \
+        '"chain":"regtest"'
+
+    # New address
+    ADDR=$(curl -sf {{api}}/new-address | grep -o '"address":"[^"]*"' | cut -d'"' -f4)
+    if [ -n "$ADDR" ]; then
+        echo -e "  ✅ GET /new-address → $ADDR"
+        ((PASS++))
+    else
+        echo -e "  ❌ GET /new-address"
+        ((FAIL++))
+    fi
+
+    # Faucet
+    assert "POST /faucet sends 1 BTC" \
+        "curl -sf -X POST {{api}}/faucet -H 'Content-Type: application/json' -d '{\"address\":\"$ADDR\",\"amount\":1.0}'" \
+        '"txid"'
+
+    # Mine a block to confirm
+    assert "POST /mine generates block" \
+        "curl -sf -X POST {{api}}/mine -H 'Content-Type: application/json' -d '{\"blocks\":1}'" \
+        '"height"'
+
+    # UTXOs should exist now
+    assert "GET /utxos finds funds" \
+        "curl -sf '{{api}}/utxos?address=$ADDR'" \
+        '"total_amount"'
+
+    # Mempool (should be empty after mining)
+    assert "GET /mempool is empty" \
+        "curl -sf {{api}}/mempool" \
+        '[]'
+
+    # Wallet balance
+    assert "GET /wallet-balance returns data" \
+        "curl -sf {{api}}/wallet-balance" \
+        '"mine"'
+
+    # Miner config
+    assert "GET /miner returns config" \
+        "curl -sf {{api}}/miner" \
+        '"enabled"'
+
+    # Set miner config
+    assert "POST /miner updates config" \
+        "curl -sf -X POST {{api}}/miner -H 'Content-Type: application/json' -d '{\"enabled\":true,\"interval_ms\":5000}'" \
+        '"enabled":true'
+
+    # Stop miner
+    curl -sf -X POST {{api}}/miner -H 'Content-Type: application/json' -d '{"enabled":false}' > /dev/null
+
+    # Decode (use a minimal valid-ish hex — will fail but should return an error, not crash)
+    assert "POST /decode rejects bad tx" \
+        "curl -s -X POST {{api}}/decode -H 'Content-Type: application/json' -d '{\"hex\":\"00\"}'" \
+        'error'
+
+    echo ""
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "  Results: $PASS passed, $FAIL failed"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo ""
+
+    [ "$FAIL" -eq 0 ] || exit 1
+
+# Run cargo tests
+test-unit:
+    cargo test
+
+# ---------------------------------------------------------------------------
+# Chain interaction shortcuts
+# ---------------------------------------------------------------------------
+
+info:
+    @curl -s {{api}}/chain-info | python3 -m json.tool 2>/dev/null || curl -s {{api}}/chain-info
+
+miner:
+    @curl -s {{api}}/miner | python3 -m json.tool 2>/dev/null || curl -s {{api}}/miner
+
+mine-auto interval_ms="10000":
+    @curl -s -X POST {{api}}/miner \
+        -H "Content-Type: application/json" \
+        -d '{"enabled": true, "interval_ms": {{interval_ms}}}' | python3 -m json.tool 2>/dev/null || echo "done"
+
+mine-stop:
+    @curl -s -X POST {{api}}/miner \
+        -H "Content-Type: application/json" \
+        -d '{"enabled": false}' | python3 -m json.tool 2>/dev/null || echo "done"
+
+mine blocks="1":
+    @curl -s -X POST {{api}}/mine \
+        -H "Content-Type: application/json" \
+        -d '{"blocks": {{blocks}}}' | python3 -m json.tool 2>/dev/null || echo "done"
+
+faucet address amount="1.0":
+    @curl -s -X POST {{api}}/faucet \
+        -H "Content-Type: application/json" \
+        -d '{"address": "{{address}}", "amount": {{amount}}}' | python3 -m json.tool 2>/dev/null || echo "done"
+
+new-address:
+    @curl -s {{api}}/new-address | python3 -m json.tool 2>/dev/null || curl -s {{api}}/new-address
+
+broadcast hex:
+    @curl -s -X POST {{api}}/broadcast \
+        -H "Content-Type: application/json" \
+        -d '{"hex": "{{hex}}"}' | python3 -m json.tool 2>/dev/null || echo "done"
+
+utxos address:
+    @curl -s "{{api}}/utxos?address={{address}}" | python3 -m json.tool 2>/dev/null || echo "done"
+
+mempool:
+    @curl -s {{api}}/mempool | python3 -m json.tool 2>/dev/null || curl -s {{api}}/mempool
+
+balance:
+    @curl -s {{api}}/wallet-balance | python3 -m json.tool 2>/dev/null || curl -s {{api}}/wallet-balance
+
+health:
+    @curl -s {{api}}/health | python3 -m json.tool 2>/dev/null || curl -s {{api}}/health
+
+# ---------------------------------------------------------------------------
+# Status & attach
+# ---------------------------------------------------------------------------
+
+status:
+    {{compose}} ps
+
+attach:
+    tmux attach -t {{session}}
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+_ensure-deps:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    which tmux > /dev/null 2>&1 || { echo "❌ tmux required: sudo apt install tmux"; exit 1; }
+    which cargo > /dev/null 2>&1 || { echo "❌ cargo required: https://rustup.rs"; exit 1; }
+    which docker > /dev/null 2>&1 || { echo "❌ docker required: ./setup.sh"; exit 1; }
+    if ! docker info > /dev/null 2>&1; then
+        echo "⏳ Docker daemon not running, starting..."
+        if [[ "$(uname)" == "Darwin" ]]; then
+            open -a Docker
+            echo "   Waiting for Docker Desktop to start..."
+            while ! docker info > /dev/null 2>&1; do
+                sleep 2
+            done
+        elif command -v systemctl &>/dev/null; then
+            sudo systemctl start docker
+            while ! docker info > /dev/null 2>&1; do
+                sleep 1
+            done
+        else
+            echo "❌ Could not start Docker — please start it manually"
+            exit 1
+        fi
+        echo "✅ Docker is running"
+    fi
+
+_ensure-api:
+    @curl -sf {{api}}/health > /dev/null 2>&1 || (echo "❌ API not running at {{api}} — run: just start" && exit 1)
+
+_wait-for-bitcoind:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "⏳ Waiting for bitcoind..."
+    TRIES=0
+    MAX_TRIES=30
+    while ! docker compose -f deploy/docker-compose.yml exec bitcoind bitcoin-cli -regtest -rpcuser=regtest -rpcpassword=regtest getblockchaininfo > /dev/null 2>&1; do
+        ((TRIES++))
+        if [ "$TRIES" -ge "$MAX_TRIES" ]; then
+            echo ""
+            echo "❌ bitcoind failed to start after ${MAX_TRIES}s"
+            echo ""
+            echo "📦 Container status:"
+            docker compose -f deploy/docker-compose.yml ps
+            echo ""
+            echo "📋 Container logs (last 40 lines):"
+            docker compose -f deploy/docker-compose.yml logs --tail=40 bitcoind
+            exit 1
+        fi
+        if [ "$((TRIES % 5))" -eq 0 ]; then
+            echo "   still waiting... (${TRIES}s)"
+        fi
+        sleep 1
+    done
+    echo "✅ bitcoind ready on :18443"

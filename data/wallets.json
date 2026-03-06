@@ -1,0 +1,11 @@
+[
+  {
+    "id": "alice",
+    "label": "alice",
+    "network": "regtest",
+    "public_key": "031edcca71466c7aafa43af6b108e2c2d1f6da408d7ecbb07aaa0515a98eb9b1f4",
+    "address": "bcrt1qex2zsq7agpchz2degcl4629vs7dthpysp26vq7",
+    "private_key_wif": "cVVy6Q2iZLAcGHgsNx8vMuKTL6VWFTEAorzzjC3JwSEj8bx2RdqN",
+    "created_at": 1772768979
+  }
+]

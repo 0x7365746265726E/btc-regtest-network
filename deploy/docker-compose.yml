@@ -1,0 +1,82 @@
+# ⚠️  Replace YOUR_GITHUB_USERNAME with your actual GitHub username
+
+services:
+  bitcoind:
+    image: lncm/bitcoind:v27.0
+    container_name: btc-regtest-node
+    restart: unless-stopped
+    command:
+      - -regtest
+      - -server=1
+      - -txindex=1
+      - -rpcuser=regtest
+      - -rpcpassword=regtest
+      - -rpcallowip=0.0.0.0/0
+      - -rpcbind=0.0.0.0
+      - -rpcport=18443
+      - -fallbackfee=0.00001
+      - -mintxfee=0.00001
+      - -printtoconsole
+    volumes:
+      - bitcoin-data:/root/.bitcoin
+    ports:
+      - "18443:18443"
+      - "18444:18444"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bitcoin-cli",
+          "-regtest",
+          "-rpcuser=regtest",
+          "-rpcpassword=regtest",
+          "-rpcport=18443",
+          "getblockchaininfo",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    image: ghcr.io/YOUR_GITHUB_USERNAME/btc-regtest-network/api:latest
+    container_name: btc-regtest-api
+    restart: unless-stopped
+    depends_on:
+      bitcoind:
+        condition: service_healthy
+    ports:
+      - "3030:3030"
+    environment:
+      - RUST_LOG=info
+      - API_PORT=3030
+      - BITCOIN_RPC_HOST=bitcoind
+      - BITCOIN_RPC_PORT=18443
+      - BITCOIN_RPC_USER=regtest
+      - BITCOIN_RPC_PASS=regtest
+      - MINER_ENABLED=true
+      - MINER_INTERVAL_MS=60000
+      - DATA_DIR=/data
+    volumes:
+      - api-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:3030/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  ui:
+    image: ghcr.io/YOUR_GITHUB_USERNAME/btc-regtest-network/ui:latest
+    container_name: btc-regtest-ui
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://api:3030
+
+volumes:
+  bitcoin-data:
+  api-data:

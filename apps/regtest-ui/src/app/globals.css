@@ -1,0 +1,104 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --color-base: #050505;
+    --color-surface-base: #09090b;
+    --color-surface-hover: rgba(24, 24, 27, 0.4);
+    --color-border-base: #27272a;
+    --color-border-hover: #52525b;
+    --color-text-primary: #fafafa;
+    --color-text-muted: #71717a;
+    --color-status-confirmed: #10b981;
+    --color-status-pending: #f59e0b;
+    --color-status-link: #38bdf8;
+    --color-status-wallet: #a855f7;
+    --color-status-error: #ef4444;
+    --font-mono: "JetBrains Mono", "IBM Plex Mono", "Roboto Mono", ui-monospace,
+      SFMono-Regular, Menlo, monospace;
+  }
+
+  *,
+  *::before,
+  *::after {
+    border-radius: 0 !important;
+  }
+
+  body {
+    min-height: 100vh;
+    background-color: var(--color-base);
+    color: var(--color-text-primary);
+    font-family: var(--font-mono);
+  }
+
+  html {
+    background-color: var(--color-base);
+  }
+}
+
+@layer utilities {
+  .bg-base {
+    background-color: var(--color-base);
+  }
+  .bg-surface-base {
+    background-color: var(--color-surface-base);
+  }
+  .bg-surface-hover {
+    background-color: var(--color-surface-hover);
+  }
+  .text-text-primary {
+    color: var(--color-text-primary);
+  }
+  .text-text-muted {
+    color: var(--color-text-muted);
+  }
+  .border-border-base {
+    border-color: var(--color-border-base);
+  }
+  .border-border-hover {
+    border-color: var(--color-border-hover);
+  }
+  .text-status-link {
+    color: var(--color-status-link);
+  }
+  .border-status-link {
+    border-color: var(--color-status-link);
+  }
+  .bg-status-confirmed {
+    background-color: var(--color-status-confirmed);
+  }
+  .text-status-confirmed {
+    color: var(--color-status-confirmed);
+  }
+  .border-status-confirmed {
+    border-color: var(--color-status-confirmed);
+  }
+  .bg-status-pending {
+    background-color: var(--color-status-pending);
+  }
+  .text-status-pending {
+    color: var(--color-status-pending);
+  }
+  .border-status-pending {
+    border-color: var(--color-status-pending);
+  }
+  .bg-status-link {
+    background-color: var(--color-status-link);
+  }
+  .text-status-wallet {
+    color: var(--color-status-wallet);
+  }
+  .border-status-wallet {
+    border-color: var(--color-status-wallet);
+  }
+  .bg-status-wallet {
+    background-color: var(--color-status-wallet);
+  }
+  .text-status-error {
+    color: var(--color-status-error);
+  }
+  .border-status-error {
+    border-color: var(--color-status-error);
+  }
+}

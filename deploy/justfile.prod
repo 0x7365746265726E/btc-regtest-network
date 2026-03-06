@@ -1,0 +1,189 @@
+# justfile.prod — AWS / production deployment
+# Usage: just -f deploy/justfile.prod start | stop | logs
+
+set dotenv-load := false
+
+project := "btc-regtest"
+session := "btc-regtest"
+compose := "docker compose -f deploy/docker-compose.yml"
+
+# ---------------------------------------------------------------------------
+# Primary commands
+# ---------------------------------------------------------------------------
+
+# Start everything in a tmux session (docker containers + logs)
+start: _ensure-tmux
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    if tmux has-session -t {{session}} 2>/dev/null; then
+        echo "Session '{{session}}' already running. Attaching..."
+        tmux attach -t {{session}}
+        exit 0
+    fi
+
+    echo "🚀 Starting {{project}}..."
+
+    # Build and start containers
+    {{compose}} up --build -d
+
+    # Wait for bitcoind health
+    echo "⏳ Waiting for bitcoind..."
+    until {{compose}} exec bitcoind bitcoin-cli -regtest -rpcuser=regtest -rpcpassword=regtest getblockchaininfo > /dev/null 2>&1; do
+        sleep 1
+    done
+    echo "✅ bitcoind ready"
+
+    # Wait for API
+    echo "⏳ Waiting for API..."
+    until curl -sf http://localhost:3030/health > /dev/null 2>&1; do
+        sleep 1
+    done
+    echo "✅ API ready at http://localhost:3030"
+
+    # Create tmux session with log panes
+    tmux new-session -d -s {{session}} -n logs
+
+    # Pane 0: bitcoind logs
+    tmux send-keys -t {{session}}:logs.0 '{{compose}} logs -f bitcoind' Enter
+
+    # Pane 1: api logs
+    tmux split-window -t {{session}}:logs -h
+    tmux send-keys -t {{session}}:logs.1 '{{compose}} logs -f api' Enter
+
+    # Pane 2: shell for interacting with the API
+    tmux split-window -t {{session}}:logs -v
+    tmux send-keys -t {{session}}:logs.2 'echo "🔧 btc-regtest shell — try: just info"' Enter
+
+    tmux select-layout -t {{session}}:logs main-vertical
+
+    echo ""
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "  {{project}} is running"
+    echo "  API:  http://localhost:3030"
+    echo "  tmux: tmux attach -t {{session}}"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo ""
+
+    tmux attach -t {{session}}
+
+# Stop everything and kill tmux session
+stop:
+    #!/usr/bin/env bash
+    echo "🛑 Stopping {{project}}..."
+    {{compose}} down
+    tmux kill-session -t {{session}} 2>/dev/null || true
+    echo "✅ Stopped"
+
+# Stop and wipe all data (removes bitcoin-data volume)
+nuke:
+    #!/usr/bin/env bash
+    echo "💣 Nuking {{project}} (removing all data)..."
+    {{compose}} down -v
+    tmux kill-session -t {{session}} 2>/dev/null || true
+    echo "✅ Nuked"
+
+# Restart containers (no rebuild)
+restart:
+    {{compose}} restart
+    @echo "✅ Restarted"
+
+# Rebuild and restart
+rebuild: stop start
+
+# ---------------------------------------------------------------------------
+# Logs
+# ---------------------------------------------------------------------------
+
+# Tail all logs
+logs:
+    {{compose}} logs -f
+
+# Tail bitcoind logs
+logs-bitcoind:
+    {{compose}} logs -f bitcoind
+
+# Tail api logs
+logs-api:
+    {{compose}} logs -f api
+
+# ---------------------------------------------------------------------------
+# Chain interaction shortcuts
+# ---------------------------------------------------------------------------
+
+# Get chain info
+info:
+    @curl -s http://localhost:3030/chain-info | python3 -m json.tool 2>/dev/null || curl -s http://localhost:3030/chain-info
+
+# Get miner config
+miner:
+    @curl -s http://localhost:3030/miner | python3 -m json.tool 2>/dev/null || curl -s http://localhost:3030/miner
+
+# Start auto-mining at interval (ms)
+mine-auto interval_ms="10000":
+    @curl -s -X POST http://localhost:3030/miner \
+        -H "Content-Type: application/json" \
+        -d '{"enabled": true, "interval_ms": {{interval_ms}}}' | python3 -m json.tool 2>/dev/null || echo "done"
+
+# Stop auto-mining
+mine-stop:
+    @curl -s -X POST http://localhost:3030/miner \
+        -H "Content-Type: application/json" \
+        -d '{"enabled": false}' | python3 -m json.tool 2>/dev/null || echo "done"
+
+# Mine N blocks immediately (default 1)
+mine blocks="1":
+    @curl -s -X POST http://localhost:3030/mine \
+        -H "Content-Type: application/json" \
+        -d '{"blocks": {{blocks}}}' | python3 -m json.tool 2>/dev/null || echo "done"
+
+# Send BTC from faucet
+faucet address amount="1.0":
+    @curl -s -X POST http://localhost:3030/faucet \
+        -H "Content-Type: application/json" \
+        -d '{"address": "{{address}}", "amount": {{amount}}}' | python3 -m json.tool 2>/dev/null || echo "done"
+
+# Generate a new address
+new-address:
+    @curl -s http://localhost:3030/new-address | python3 -m json.tool 2>/dev/null || curl -s http://localhost:3030/new-address
+
+# Broadcast a raw transaction
+broadcast hex:
+    @curl -s -X POST http://localhost:3030/broadcast \
+        -H "Content-Type: application/json" \
+        -d '{"hex": "{{hex}}"}' | python3 -m json.tool 2>/dev/null || echo "done"
+
+# Check UTXOs for an address
+utxos address:
+    @curl -s "http://localhost:3030/utxos?address={{address}}" | python3 -m json.tool 2>/dev/null || echo "done"
+
+# Get mempool
+mempool:
+    @curl -s http://localhost:3030/mempool | python3 -m json.tool 2>/dev/null || curl -s http://localhost:3030/mempool
+
+# Get wallet balance
+balance:
+    @curl -s http://localhost:3030/wallet-balance | python3 -m json.tool 2>/dev/null || curl -s http://localhost:3030/wallet-balance
+
+# Health check
+health:
+    @curl -s http://localhost:3030/health | python3 -m json.tool 2>/dev/null || curl -s http://localhost:3030/health
+
+# ---------------------------------------------------------------------------
+# Status
+# ---------------------------------------------------------------------------
+
+# Show container status
+status:
+    {{compose}} ps
+
+# Attach to existing tmux session
+attach:
+    tmux attach -t {{session}}
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+_ensure-tmux:
+    @which tmux > /dev/null 2>&1 || (echo "❌ tmux is required: sudo apt install tmux" && exit 1)
